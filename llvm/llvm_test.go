@@ -505,6 +505,9 @@ func TestComponentIR(t *testing.T) {
 		alarm: sfunc{
 			advance(this.close);
 		},
+		close: sfunc{
+			stay();
+		},
 	};
 
 	run {

@@ -1478,6 +1478,12 @@ func (p *Processor) walk(n ast.Node) (ast.Node, error) {
 			rawid := append([]string{p.trail.CurrentSpec(), p.scope}, node.Value[1:]...)
 			node.Value = rawid[2:]
 			node.ProcessedName = rawid
+			thisSpec := p.getSpec(p.trail.CurrentSpec())
+			if _, ferr := thisSpec.FetchVar(rawid, "COMPONENT"); ferr != nil {
+				if err = p.collect(ferr); err != nil {
+					return node, err
+				}
+			}
 			return node, err
 		}
 
