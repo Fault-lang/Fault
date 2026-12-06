@@ -1192,6 +1192,35 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 				}
 			}
 
+			// When a state leaves (true → false), show sibling states in the same
+			// component that became active in this round. This tells the user WHERE
+			// the state machine transitioned to, not just that it left.
+			// Use roundValue for the pre-round check to avoid currentState corruption
+			// from filter-skip events that may have set intermediate SSA values.
+			// Emitted regardless of filter — destination is structurally essential.
+			if hasOldValue && oldValue == "true" && newValue == "false" {
+				prefix := componentPrefix(v)
+				if prefix != "" {
+					for sibling, phis := range l.RoundPhis {
+						if sibling == v || !strings.HasPrefix(sibling, prefix+"_") || len(phis) == 0 {
+							continue
+						}
+						sibNew, ok := l.roundValue(sibling, currentRound)
+						if !ok || sibNew != "true" {
+							continue
+						}
+						// Use roundValue for pre-round state to avoid filter-skip corruption.
+						prevSibVal, _ := l.roundValue(sibling, currentRound-1)
+						if prevSibVal == "true" {
+							continue // was already active before this round
+						}
+						write(fmt.Sprintf("%sSet variable %s to value true\n", indent(), l.stripSysPrefix(sibling)))
+						currentState[sibling] = "true"
+						writtenInRound[sibling] = true
+					}
+				}
+			}
+
 		case *Solvable:
 			if l.IsInternalVariable(event.Variable) {
 				continue
