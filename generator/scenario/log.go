@@ -788,7 +788,15 @@ func (l *Logger) stringTemporal() string {
 // It narrates the solver's chosen operation sequence, filtered to variables
 // referenced in assumes (the goal conditions).
 // When l.Assumes is empty all variables are shown.
+// When any assertion is violated, filter to violated assert variables only —
+// same as temporal counterexample mode. The assumes are search constraints
+// in that case, not goals, so they are not the story.
 func (l *Logger) stringSynthesis() string {
+	for _, a := range l.Asserts {
+		if a.Violated {
+			return l.renderSteps(relevantVars(l.Asserts, true))
+		}
+	}
 	filter := relevantVars(l.Assumes, false)
 	return l.renderSteps(filter)
 }
@@ -804,8 +812,10 @@ func (l *Logger) stringSynthesis() string {
 // observable variable changes are silently omitted.
 func (l *Logger) renderSteps(filter map[string]bool) string {
 	type frame struct {
-		displayName string
-		buf         strings.Builder
+		displayName  string
+		originalName string // function name before stripping system prefix (no @ prefix)
+		round        string
+		buf          strings.Builder
 	}
 
 	var stack []*frame
@@ -844,6 +854,25 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 			return
 		}
 		ind := strings.Repeat("   ", len(stack)+1)
+
+		// For __state functions, suppress the output entirely when the corresponding
+		// state variable was false at the start of this round. This prevents frame
+		// condition artifacts from dead-state SSA paths from appearing as spurious
+		// function executions after the state has been left via leave().
+		if strings.HasSuffix(f.displayName, "__state") && f.originalName != "" && f.round != "" {
+			stateBase := strings.TrimSuffix(f.originalName, "__state")
+			roundNum, err := strconv.Atoi(f.round)
+			if err == nil {
+				checkRound := roundNum - 1
+				if phiVersions, ok := l.RoundPhis[stateBase]; ok && checkRound >= 0 && checkRound < len(phiVersions) {
+					ssaIdx := phiVersions[checkRound]
+					ssaKey := fmt.Sprintf("%s_%d", stateBase, int(ssaIdx))
+					if l.Results[ssaKey] == "false" {
+						return
+					}
+				}
+			}
+		}
 
 		// For state functions (Foo__state), if the first buffered line sets the
 		// corresponding state variable to true, hoist it before the function header.
@@ -1008,7 +1037,15 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 			}
 
 			if event.Type == "Entry" {
-				stack = append(stack, &frame{displayName: displayName})
+				orig := event.FunctionName
+				if strings.HasPrefix(orig, "@") {
+					orig = orig[1:]
+				}
+				stack = append(stack, &frame{
+					displayName:  displayName,
+					originalName: orig,
+					round:        event.Round,
+				})
 			} else {
 				flush()
 			}

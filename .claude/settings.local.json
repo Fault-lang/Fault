@@ -3,7 +3,8 @@
     "allow": [
       "Bash(python3 -m json.tool)",
       "Bash(go run:*)",
-      "WebFetch(domain:github.com)"
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:fault.tech)"
     ]
   }
 }

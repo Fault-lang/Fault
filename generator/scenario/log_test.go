@@ -759,3 +759,283 @@ func TestString_BooleanLogic_NoAsserts_ShowsAll(t *testing.T) {
 		t.Errorf("Boolean logic simulation: all rules must appear, got:\n%s", out)
 	}
 }
+
+// ============================================================
+// Display design tests — one per cell in the sat/unsat matrix
+// See _claudespace/results-display-examples.md for the full spec
+// ============================================================
+
+// helper: make an assume statement (not violated, used for synthesis goal-seeking)
+func makeAssumeAssertion(varName string) *ast.AssertionStatement {
+	return &ast.AssertionStatement{
+		Constraint: &ast.InvariantClause{
+			Left:     makeAssertVar(varName),
+			Operator: "==",
+			Right:    &ast.Boolean{Value: true},
+		},
+		Violated: false,
+		Assume:   true,
+	}
+}
+
+// ---- Synthesis: assert violated → show violated assert vars, not assume vars ----
+
+// TestString_Synthesis_ViolatedAssert_FiltersToAssertVars verifies that when a
+// synthesis spec (has synth_ function calls) has a violated assertion, the output
+// shows only the violated assert variable — not assume variables and not unrelated vars.
+// This covers the checkout scenario: assumes are search constraints, not goals.
+func TestString_Synthesis_ViolatedAssert_FiltersToAssertVars(t *testing.T) {
+	l := NewLogger()
+
+	// Synthesis spec: synth slot + candidate function containing variable updates
+	l.EnterFunction("@__run", 1)
+	l.EnterFunction("synth_1", 1)
+	l.EnterFunction("synth_1_step", 1)
+	l.UpdateVariable("spec_service_idle_1", false)    // in violated assert
+	l.UpdateVariable("spec_database_lock1_1", false)  // NOT in any assert — noise
+	l.UpdateVariable("spec_queue_recording_1", false) // NOT in any assert — noise
+	l.ExitFunction("synth_1_step", 1)
+	l.ExitFunction("synth_1", 1)
+	l.ExitFunction("@__run", 1)
+
+	l.Results["synth_1_step_1"] = "true"
+	l.Results["synth_1_noop_1"] = "false"
+	l.Results["spec_service_idle_0"] = "true"  // was true initially
+	l.Results["spec_service_idle_1"] = "false" // transitioned false
+	l.Results["spec_database_lock1_1"] = "true"
+	l.Results["spec_queue_recording_1"] = "true"
+
+	// Violated assert on service_idle; assume on holdDB (search constraint)
+	l.Asserts = []*ast.AssertionStatement{
+		makeViolatedAssertion("spec_service_idle"),
+	}
+	l.Assumes = []*ast.AssertionStatement{
+		makeAssumeAssertion("spec_service_holdDB"),
+	}
+
+	l.Trace()
+	out := l.String()
+
+	if !strings.Contains(out, "service_idle") {
+		t.Errorf("Synthesis+violated assert: violated assert var must appear, got:\n%s", out)
+	}
+	if strings.Contains(out, "database_lock1") {
+		t.Errorf("Synthesis+violated assert: unrelated var must be suppressed, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue_recording") {
+		t.Errorf("Synthesis+violated assert: unrelated var must be suppressed, got:\n%s", out)
+	}
+	// assume variable (search constraint) must also be suppressed when assert is violated
+	if strings.Contains(out, "holdDB") {
+		t.Errorf("Synthesis+violated assert: assume var must be suppressed when assert violated, got:\n%s", out)
+	}
+}
+
+// ---- Synthesis: goal mode (assumes only, no asserts) → show assume vars ----
+
+// TestString_Synthesis_GoalMode_ShowsAssumeVars verifies that when a synthesis
+// spec has assumes (goals) and no asserts, only the assume variables appear.
+// This is the "how do I achieve X?" use case.
+func TestString_Synthesis_GoalMode_ShowsAssumeVars(t *testing.T) {
+	l := NewLogger()
+
+	l.EnterFunction("@__run", 1)
+	l.EnterFunction("synth_1", 1)
+	l.EnterFunction("synth_1_withdraw", 1)
+	l.UpdateVariable("spec_wallet_balance_1", false) // in assume (goal)
+	l.UpdateVariable("spec_transaction_id_1", false) // NOT in assume — noise
+	l.ExitFunction("synth_1_withdraw", 1)
+	l.ExitFunction("synth_1", 1)
+	l.ExitFunction("@__run", 1)
+
+	l.Results["synth_1_withdraw_1"] = "true"
+	l.Results["synth_1_noop_1"] = "false"
+	l.Results["spec_wallet_balance_1"] = "100"
+	l.Results["spec_transaction_id_1"] = "42"
+
+	// No asserts — only assumes (goal-seeking mode)
+	l.Assumes = []*ast.AssertionStatement{
+		makeAssumeAssertion("spec_wallet_balance"),
+	}
+
+	l.Trace()
+	out := l.String()
+
+	if !strings.Contains(out, "wallet_balance") {
+		t.Errorf("Synthesis goal mode: assume variable must appear, got:\n%s", out)
+	}
+	if strings.Contains(out, "transaction_id") {
+		t.Errorf("Synthesis goal mode: non-assume variable must be suppressed, got:\n%s", out)
+	}
+}
+
+// ---- Synthesis: mixed (assumes + asserts), no violation → show assume vars ----
+
+// TestString_Synthesis_MixedSuccess_ShowsAssumeVars verifies that when a synthesis
+// spec has both assumes and asserts, and no assertion is violated, the output shows
+// only the assume variables (goal confirmation).
+func TestString_Synthesis_MixedSuccess_ShowsAssumeVars(t *testing.T) {
+	l := NewLogger()
+
+	l.EnterFunction("@__run", 1)
+	l.EnterFunction("synth_1", 1)
+	l.EnterFunction("synth_1_deposit", 1)
+	l.UpdateVariable("spec_wallet_balance_1", false)  // in assume (goal)
+	l.UpdateVariable("spec_overdraft_count_1", false) // in assert (guard, not violated)
+	l.ExitFunction("synth_1_deposit", 1)
+	l.ExitFunction("synth_1", 1)
+	l.ExitFunction("@__run", 1)
+
+	l.Results["synth_1_deposit_1"] = "true"
+	l.Results["synth_1_noop_1"] = "false"
+	l.Results["spec_wallet_balance_1"] = "200"
+	l.Results["spec_overdraft_count_1"] = "0"
+
+	l.Assumes = []*ast.AssertionStatement{
+		makeAssumeAssertion("spec_wallet_balance"),
+	}
+	// Assert present but NOT violated
+	l.Asserts = []*ast.AssertionStatement{
+		{
+			Constraint: &ast.InvariantClause{
+				Left:     makeAssertVar("spec_overdraft_count"),
+				Operator: "<",
+				Right:    &ast.FloatLiteral{Value: 2},
+			},
+			Violated: false,
+		},
+	}
+
+	l.Trace()
+	out := l.String()
+
+	if !strings.Contains(out, "wallet_balance") {
+		t.Errorf("Synthesis mixed success: assume variable must appear, got:\n%s", out)
+	}
+	if strings.Contains(out, "overdraft_count") {
+		t.Errorf("Synthesis mixed success: non-violated assert var must be suppressed, got:\n%s", out)
+	}
+}
+
+// ---- Synthesis: mixed (assumes + asserts), assert violated → show assert vars ----
+
+// TestString_Synthesis_MixedViolation_ShowsAssertVars verifies that when a synthesis
+// spec has both assumes and asserts and an assertion IS violated, the output shifts
+// to showing violated assert variables (not assume variables).
+func TestString_Synthesis_MixedViolation_ShowsAssertVars(t *testing.T) {
+	l := NewLogger()
+
+	l.EnterFunction("@__run", 1)
+	l.EnterFunction("synth_1", 1)
+	l.EnterFunction("synth_1_withdraw", 1)
+	l.UpdateVariable("spec_wallet_balance_1", false)  // in assume (goal)
+	l.UpdateVariable("spec_overdraft_count_1", false) // in violated assert
+	l.ExitFunction("synth_1_withdraw", 1)
+	l.ExitFunction("synth_1", 1)
+	l.ExitFunction("@__run", 1)
+
+	l.Results["synth_1_withdraw_1"] = "true"
+	l.Results["synth_1_noop_1"] = "false"
+	l.Results["spec_wallet_balance_1"] = "100"
+	l.Results["spec_overdraft_count_0"] = "0"
+	l.Results["spec_overdraft_count_1"] = "2"
+
+	l.Assumes = []*ast.AssertionStatement{
+		makeAssumeAssertion("spec_wallet_balance"),
+	}
+	l.Asserts = []*ast.AssertionStatement{
+		makeViolatedAssertion("spec_overdraft_count"),
+	}
+
+	l.Trace()
+	out := l.String()
+
+	if !strings.Contains(out, "overdraft_count") {
+		t.Errorf("Synthesis mixed violation: violated assert var must appear, got:\n%s", out)
+	}
+	// assume var should be suppressed — the story is the violation, not the goal
+	if strings.Contains(out, "wallet_balance") {
+		t.Errorf("Synthesis mixed violation: assume var must be suppressed when assert violated, got:\n%s", out)
+	}
+}
+
+// ---- Statechart: violated assert suppresses other component variables ----
+
+// TestString_Statechart_ViolatedAssert_SuppressesOtherComponents verifies that
+// in a statechart failure trace, variables from components not referenced in the
+// violated assertion are suppressed. Only the asserted variable's trace appears.
+func TestString_Statechart_ViolatedAssert_SuppressesOtherComponents(t *testing.T) {
+	l := NewLogger()
+
+	// Simulates: service transitions out of idle; database and queue get activated
+	l.EnterFunction("@__run", 1)
+	l.EnterFunction("spec_service_idle__state", 1)
+	l.UpdateVariable("spec_service_idle_1", false)       // in violated assert
+	l.UpdateVariable("spec_database_lock1_1", false)     // NOT in assert — other component
+	l.UpdateVariable("spec_queue_recording_1", false)    // NOT in assert — other component
+	l.ExitFunction("spec_service_idle__state", 1)
+	l.ExitFunction("@__run", 1)
+
+	l.Results["spec_service_idle_1"] = "false"
+	l.Results["spec_database_lock1_1"] = "true"
+	l.Results["spec_queue_recording_1"] = "true"
+	// Seed initial state so transition renders as "true → false"
+	l.Results["spec_service_idle_0"] = "true"
+
+	l.Asserts = []*ast.AssertionStatement{
+		makeViolatedAssertion("spec_service_idle"),
+	}
+
+	l.Trace()
+	out := l.String()
+
+	if !strings.Contains(out, "service_idle") {
+		t.Errorf("Statechart violation: asserted var must appear, got:\n%s", out)
+	}
+	if strings.Contains(out, "database_lock1") {
+		t.Errorf("Statechart violation: other component var must be suppressed, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue_recording") {
+		t.Errorf("Statechart violation: other component var must be suppressed, got:\n%s", out)
+	}
+}
+
+// ---- Statechart: inactive __state functions are suppressed ----
+
+// TestString_Statechart_InactiveState_Suppressed verifies that __state functions
+// for states that were not active at that round are not shown. After a component
+// leaves a state via leave(), subsequent rounds must not show the old state's function.
+func TestString_Statechart_InactiveState_Suppressed(t *testing.T) {
+	l := NewLogger()
+
+	// Round 1: service_idle is active (true), transitions out
+	// Round 2: service_idle is false — its __state function should be suppressed
+	l.EnterFunction("@__run", 1)
+	l.EnterFunction("spec_service_idle__state", 1)
+	l.UpdateVariable("spec_service_idle_2", false)
+	l.ExitFunction("spec_service_idle__state", 1)
+	l.EnterFunction("spec_service_idle__state", 2)
+	l.UpdateVariable("spec_service_idle_4", false)
+	l.ExitFunction("spec_service_idle__state", 2)
+	l.ExitFunction("@__run", 1)
+
+	// Round 1: idle was true, then went false
+	// Round 2: idle is still false
+	l.Results["spec_service_idle_1"] = "true"  // active at round 1
+	l.Results["spec_service_idle_2"] = "false" // left after round 1
+	l.Results["spec_service_idle_3"] = "false" // still false
+	l.Results["spec_service_idle_4"] = "false" // still false
+
+	// RoundPhis: index 0 = initial SSA, index 1 = after round 1, index 2 = after round 2
+	l.RoundPhis["spec_service_idle"] = []int16{1, 2, 4}
+
+	l.Trace()
+	out := l.String()
+
+	// Round 2's service_idle__state call should be suppressed (state was false)
+	// Count occurrences of "Run function" to verify only 1 state function appears
+	count := strings.Count(out, "Run function spec_service_idle__state")
+	if count > 1 {
+		t.Errorf("Statechart: inactive __state function must be suppressed, found %d occurrences, got:\n%s", count, out)
+	}
+}
