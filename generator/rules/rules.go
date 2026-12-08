@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/barkimedes/go-deepcopy"
 	"github.com/llir/llvm/ir/value"
 )
 
@@ -30,14 +29,11 @@ func (s *SSA) Update(k string) int16 {
 }
 
 func (s *SSA) Clone() *SSA {
-	m, err := deepcopy.Anything(s.variables)
-	if err != nil {
-		panic(err)
+	m := make(map[string]int16, len(s.variables))
+	for k, v := range s.variables {
+		m[k] = v
 	}
-
-	return &SSA{
-		variables: m.(map[string]int16),
-	}
+	return &SSA{variables: m}
 }
 
 func (s *SSA) Iter() map[string]int16 {
