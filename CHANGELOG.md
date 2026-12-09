@@ -1,19 +1,19 @@
-### Current Status (10/6/2026)
-Added `::inconsistent` annotations implementing Belnap four-valued paraconsistent logic (#91). Annotating a variable with `x::inconsistent{ true-when ..., false-when ... }` attaches a four-valued evidence layer (`true`, `false`, `both`, `neither`) computed per round from weighted evidence rules. The boolean projection (`_resolved`) feeds back into the rest of the model. `assert`/`assume` statements accept `both` and `neither` as RHS literals when the LHS is `INCONSISTENT`-typed, and all temporal modifiers (`always`, `eventually`, `eventually-always`, `nmt`, `nft`) apply. Annotations can be chained — an `INCONSISTENT`-typed variable may serve as evidence in another annotation, with topological sort enforcing emission order and cycle detection as a compile-time error. Redeclaring an annotation target emits a warning and keeps the later declaration. The TUI displays per-round Belnap states with docstring labels and callouts for `both` (contradictory evidence) and `neither` (no evidence).
+### Current Status (12/8/2026)
+Performance and correctness improvements across the compiler and result formatting. Added benchmarks and a benchmark compile check to CI/CD. Consolidated pre-scan logic into a dedicated LLVM pre-scan pass, removing duplication from the generator. Result formatting was refactored to reduce noise and fix display bugs, with expanded tests for the scenario log. Removed unnecessary `deepcopy` from rules and replaced several `fmt.Sprintf` calls for speed. SMT generation now defaults to a faster/simpler solver logic, `strictOr` was simplified, and the linearity check was moved to the listener to cover the full spec. Fixed a bug with `scaledDeltas`. Bugs in `nmt`/`nft` temporal assertions and `isAssume` were fixed and deduplicated logic in asserts was refactored and optimized to use counts, eliminating a hidden bug. Fixed propagation of the `__compound__` sentinel through binary terms in Z3 model parsing (#97). Added error handling to prevent calling unfuncs and detection of misusing reserved keywords with clearer error messaging. `compiler.validate()` now accepts assertions as runnable content and returns a clean error (#93). Test infrastructure improvements: `~/.faultrc` is now loaded in execute/runner tests, stale fixtures were updated (#95), and additional program synthesis test coverage was added.
 
 ### History
+#### (10/6/2026)
+Added `::inconsistent` annotations implementing Belnap four-valued paraconsistent logic (#91). Annotating a variable with `x::inconsistent{ true-when ..., false-when ... }` attaches a four-valued evidence layer (`true`, `false`, `both`, `neither`) computed per round from weighted evidence rules. The boolean projection (`_resolved`) feeds back into the rest of the model. `assert`/`assume` statements accept `both` and `neither` as RHS literals when the LHS is `INCONSISTENT`-typed, and all temporal modifiers (`always`, `eventually`, `eventually-always`, `nmt`, `nft`) apply. Annotations can be chained — an `INCONSISTENT`-typed variable may serve as evidence in another annotation, with topological sort enforcing emission order and cycle detection as a compile-time error. Redeclaring an annotation target emits a warning and keeps the later declaration. The TUI displays per-round Belnap states with docstring labels and callouts for `both` (contradictory evidence) and `neither` (no evidence).
+
 #### (9/5/2026)
 Result rendering is now spec-type aware: output is split by spec kind (boolean-logic, temporal, synthesis) and filtered to variables referenced by violated assertions/assumptions. Fixes string-rule visibility bug (#80). `CollectAssertVars` extracted from `execute` and `generator/scenario` into the `ast` package to eliminate duplication.
 
-### History
 #### (8/17/2026)
 Renamed `func{}` to `sfunc{}` in state chart bodies to make the distinction between state functions and flow functions explicit at the syntax level.
 
-### History
 #### (8/7/2026)
 Added support for multiple flows and complex clock assertions. Improved result output format with structured JSON (non-JSON output redirected to stderr to keep stdout clean). Fixed nested import path resolution and a bug in `fault update`. Various stability and correctness improvements across the SMT generation, type checker, and grammar.
 
-### History
 #### (6/23/2026)
 The command line was refactored into a modular structure with configuration now loaded from a file. Added a built-in Fault linter that runs through the preprocess stage, a version checker and auto-updater. First draft of templating (expermential) Various fixes for program synthesis. Error messages were improved with column/line info and richer parse error output. The no-solver fallback that silently dumped SMT output has been removed — Fault now returns a clear error when `SOLVERCMD`/`SOLVERARG` are not set.
 
