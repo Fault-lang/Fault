@@ -7,6 +7,7 @@ import (
 	"fault/util"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -132,7 +133,7 @@ func (u *Unpacker) Register(inits []*rules.Init) {
 	if len(inits) == 0 {
 		return
 	}
-	key := fmt.Sprintf("%s-%d_%s", "round", inits[0].GetRound(), u.CurrentBlock)
+	key := "round-" + strconv.Itoa(inits[0].GetRound()) + "_" + u.CurrentBlock
 	if u.Registry[key] == nil {
 		u.Registry[key] = [][]string{}
 	}
@@ -165,10 +166,11 @@ func (u *Unpacker) InitVars() []string {
 	smt := []string{}
 	declareOnce := make(map[string]bool)
 	for _, i := range u.Inits {
-		if !declareOnce[i.FullVar()] {
+		fv := i.FullVar()
+		if !declareOnce[fv] {
 			_, r, _ := i.WriteRule(u.SSA)
 			smt = append(smt, r)
-			declareOnce[i.FullVar()] = true
+			declareOnce[fv] = true
 		}
 	}
 	return smt
@@ -203,7 +205,7 @@ func (u *Unpacker) unpackConstants(con []rules.Rule) []string {
 	for _, c := range con {
 		if initRule, ok := c.(*rules.Init); ok {
 			initRule.Global = true
-			initRule.SSA = fmt.Sprintf("%d", u.SSA.Get(initRule.Ident))
+			initRule.SSA = strconv.Itoa(int(u.SSA.Get(initRule.Ident)))
 			u.Register([]*rules.Init{initRule})
 
 			if overrideVal, overridden := u.AssumeOverrides[initRule.Ident]; overridden {

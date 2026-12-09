@@ -5,9 +5,9 @@ import (
 	"fault/generator/scenario"
 	"fault/util"
 	"fmt"
+	"strconv"
 	"strings"
 
-	"github.com/barkimedes/go-deepcopy"
 	"github.com/llir/llvm/ir/value"
 )
 
@@ -30,14 +30,11 @@ func (s *SSA) Update(k string) int16 {
 }
 
 func (s *SSA) Clone() *SSA {
-	m, err := deepcopy.Anything(s.variables)
-	if err != nil {
-		panic(err)
+	m := make(map[string]int16, len(s.variables))
+	for k, v := range s.variables {
+		m[k] = v
 	}
-
-	return &SSA{
-		variables: m.(map[string]int16),
-	}
+	return &SSA{variables: m}
 }
 
 func (s *SSA) Iter() map[string]int16 {
@@ -223,7 +220,7 @@ func (i *Init) FullVar() string {
 	if i.SSA == "" {
 		return i.Ident
 	}
-	return fmt.Sprintf("%s_%s", i.Ident, i.SSA)
+	return i.Ident + "_" + i.SSA
 }
 
 func (i *Init) String() string {
@@ -256,7 +253,7 @@ func (i *Init) Tag(k1 string, k2 string) {
 func NewInit(name string, t string, ssa int, val Rule, solvable bool, indexed bool) *Init {
 	return &Init{
 		Ident:    name,
-		SSA:      fmt.Sprintf("%d", ssa),
+		SSA:      strconv.Itoa(ssa),
 		Type:     t,
 		Value:    val,
 		Solvable: solvable,
@@ -267,7 +264,7 @@ func NewInit(name string, t string, ssa int, val Rule, solvable bool, indexed bo
 func NewUncertainInit(name string, t string, ssa int, mean float64, sigma float64, k float64) *Init {
 	return &Init{
 		Ident:    name,
-		SSA:      fmt.Sprintf("%d", ssa),
+		SSA:      strconv.Itoa(ssa),
 		Type:     t,
 		Solvable: true,
 		Mean:     mean,
@@ -279,7 +276,7 @@ func NewUncertainInit(name string, t string, ssa int, mean float64, sigma float6
 func NewWholeInit(name string, t string, ssa int, integerMode bool) *Init {
 	return &Init{
 		Ident:       name,
-		SSA:         fmt.Sprintf("%d", ssa),
+		SSA:         strconv.Itoa(ssa),
 		Type:        t,
 		Solvable:    true,
 		Whole:       true,
@@ -290,7 +287,7 @@ func NewWholeInit(name string, t string, ssa int, integerMode bool) *Init {
 func NewParamInit(name string, t string, ssa int) *Init {
 	return &Init{
 		Ident:   name,
-		SSA:     fmt.Sprintf("%d", ssa),
+		SSA:     strconv.Itoa(ssa),
 		Type:    t,
 		IsParam: true,
 	}

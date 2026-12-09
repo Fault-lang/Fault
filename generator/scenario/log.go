@@ -550,6 +550,19 @@ func displayFuncName(fname string) string {
 	return fname
 }
 
+// roundValue returns the solver-assigned value for varBase at the boundary of the
+// given round using RoundPhis. round 0 = initial (before any steps); round N = after
+// step N. Returns ("", false) if no RoundPhi data is available for this variable/round.
+func (l *Logger) roundValue(varBase string, round int) (string, bool) {
+	phis, ok := l.RoundPhis[varBase]
+	if !ok || round < 0 || round >= len(phis) {
+		return "", false
+	}
+	ssaKey := fmt.Sprintf("%s_%d", varBase, int(phis[round]))
+	val, ok := l.Results[ssaKey]
+	return val, ok
+}
+
 // isSynthSlotName returns true if name is a synthesis slot identifier like "synth_1".
 func isSynthSlotName(name string) bool {
 	if !strings.HasPrefix(name, "synth_") {
@@ -623,6 +636,7 @@ func (l *Logger) synthChoice(slotName string) string {
 func (l *Logger) Print() {
 	fmt.Print(l.String())
 }
+
 
 func (l *Logger) PrintRaw() {
 	identLevel := ""
@@ -788,7 +802,15 @@ func (l *Logger) stringTemporal() string {
 // It narrates the solver's chosen operation sequence, filtered to variables
 // referenced in assumes (the goal conditions).
 // When l.Assumes is empty all variables are shown.
+// When any assertion is violated, filter to violated assert variables only —
+// same as temporal counterexample mode. The assumes are search constraints
+// in that case, not goals, so they are not the story.
 func (l *Logger) stringSynthesis() string {
+	for _, a := range l.Asserts {
+		if a.Violated {
+			return l.renderSteps(relevantVars(l.Asserts, true))
+		}
+	}
 	filter := relevantVars(l.Assumes, false)
 	return l.renderSteps(filter)
 }
@@ -804,11 +826,21 @@ func (l *Logger) stringSynthesis() string {
 // observable variable changes are silently omitted.
 func (l *Logger) renderSteps(filter map[string]bool) string {
 	type frame struct {
-		displayName string
-		buf         strings.Builder
+		displayName  string
+		originalName string // function name before stripping system prefix (no @ prefix)
+		round        string
+		buf          strings.Builder
 	}
 
 	var stack []*frame
+
+	// currentRound tracks the current execution round, updated from function call
+	// entry events. Used by roundValue() to get clean phi-output values instead of
+	// raw SSA values for variables that have RoundPhis entries.
+	currentRound := 0
+	// writtenInRound deduplicates variable transitions within a single round,
+	// preventing toggle artifacts from multiple SSA updates per variable.
+	writtenInRound := make(map[string]bool)
 	var root strings.Builder
 
 	// initialStates collects "Set variable X to value true" lines for state
@@ -844,6 +876,25 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 			return
 		}
 		ind := strings.Repeat("   ", len(stack)+1)
+
+		// For __state functions, suppress the output entirely when the corresponding
+		// state variable was false at the start of this round. This prevents frame
+		// condition artifacts from dead-state SSA paths from appearing as spurious
+		// function executions after the state has been left via leave().
+		if strings.HasSuffix(f.displayName, "__state") && f.originalName != "" && f.round != "" {
+			stateBase := strings.TrimSuffix(f.originalName, "__state")
+			roundNum, err := strconv.Atoi(f.round)
+			if err == nil {
+				checkRound := roundNum - 1
+				if phiVersions, ok := l.RoundPhis[stateBase]; ok && checkRound >= 0 && checkRound < len(phiVersions) {
+					ssaIdx := phiVersions[checkRound]
+					ssaKey := fmt.Sprintf("%s_%d", stateBase, int(ssaIdx))
+					if l.Results[ssaKey] == "false" {
+						return
+					}
+				}
+			}
+		}
 
 		// For state functions (Foo__state), if the first buffered line sets the
 		// corresponding state variable to true, hoist it before the function header.
@@ -920,6 +971,28 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 		}
 	}
 
+	// Seed initial true states from RoundPhi round-0 values. This covers state
+	// variables whose initial value is tracked via phi nodes rather than direct
+	// SSA assignments visible in the pre-seed loop. Without this, variables that
+	// start true (e.g. service_idle before the first round) would be missing from
+	// the Initialize section and from oldValue comparison in round 1.
+	for varBase, phis := range l.RoundPhis {
+		if len(phis) == 0 {
+			continue
+		}
+		if filter != nil && !filter[varBase] {
+			continue
+		}
+		if _, already := currentState[varBase]; already {
+			continue
+		}
+		ssaKey := fmt.Sprintf("%s_%d", varBase, int(phis[0]))
+		if l.Results[ssaKey] == "true" && !l.IsStringRule[varBase] {
+			currentState[varBase] = "true"
+			initialStates = append(initialStates, fmt.Sprintf("   Set variable %s to value true\n", l.stripSysPrefix(varBase)))
+		}
+	}
+
 	// componentPrefix returns everything but the last underscore-segment of
 	// varName, used to group state variables by component.
 	componentPrefix := func(varName string) string {
@@ -988,17 +1061,26 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 			}
 
 			if strings.HasPrefix(event.FunctionName, "synth_") {
-				if event.Type == "Entry" {
-					chosen := l.synthChoice(event.FunctionName)
-					if chosen != "" {
-						write(fmt.Sprintf("%sFault chose %s (step %s)\n", indent(), chosen, event.Round))
+				if isSynthSlotName(event.FunctionName) {
+					// This is a synthesis slot (e.g. synth_1) — show the choice narration.
+					if event.Type == "Entry" {
+						if r, err := strconv.Atoi(event.Round); err == nil && r != currentRound {
+							currentRound = r
+							writtenInRound = make(map[string]bool)
+						}
+						chosen := l.synthChoice(event.FunctionName)
+						if chosen != "" {
+							write(fmt.Sprintf("%sFault chose %s (step %s)\n", indent(), chosen, event.Round))
+						} else {
+							write(fmt.Sprintf("%sSynthesis step %s (unsatisfiable)\n", indent(), event.Round))
+						}
+						stack = append(stack, &frame{displayName: displayName})
 					} else {
-						write(fmt.Sprintf("%sSynthesis step %s (unsatisfiable)\n", indent(), event.Round))
+						flush()
 					}
-					stack = append(stack, &frame{displayName: displayName})
-				} else {
-					flush()
 				}
+				// Synthesis candidates (e.g. synth_1_fill) are transparent — their
+				// variable updates write directly to the enclosing slot's frame.
 				continue
 			}
 
@@ -1008,7 +1090,22 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 			}
 
 			if event.Type == "Entry" {
-				stack = append(stack, &frame{displayName: displayName})
+				// Update currentRound from any regular function entry. This covers
+				// direct-call rounds (e.g. service.idle in round 1) in addition to
+				// synthesis slots, so roundValue() works for all rounds.
+				if r, err := strconv.Atoi(event.Round); err == nil && r > 0 && r != currentRound {
+					currentRound = r
+					writtenInRound = make(map[string]bool)
+				}
+				orig := event.FunctionName
+				if strings.HasPrefix(orig, "@") {
+					orig = orig[1:]
+				}
+				stack = append(stack, &frame{
+					displayName:  displayName,
+					originalName: orig,
+					round:        event.Round,
+				})
 			} else {
 				flush()
 			}
@@ -1025,9 +1122,39 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 				currentState[v] = l.Results[event.Variable]
 				continue
 			}
+
+			// Use round-level diff (RoundPhis) whenever available. This eliminates
+			// toggle artifacts from frame conditions and SSA fan-out within a round,
+			// and correctly shows transitions in both direct-call and synthesis rounds.
+			var newValue, oldValue string
+			var hasOldValue bool
+			if nv, ok := l.roundValue(v, currentRound); ok {
+				newValue = nv
+				if ov, ok := l.roundValue(v, currentRound-1); ok {
+					// Only treat round-N-1 as a known old value if we have already
+					// seen this variable in the trace (currentState is set). If this
+					// is the variable's first appearance, treat it as an initial
+					// value so the "Set variable X to value Y" path fires correctly.
+					if _, seen := currentState[v]; seen {
+						oldValue, hasOldValue = ov, true
+					}
+				} else {
+					oldValue, hasOldValue = currentState[v]
+				}
+				// Deduplicate: if we already wrote this variable for this round,
+				// skip display (but still update currentState below).
+				if writtenInRound[v] {
+					currentState[v] = newValue
+					continue
+				}
+				writtenInRound[v] = true
+			} else {
+				// No RoundPhi for this variable — fall back to SSA-level values.
+				newValue = l.Results[event.Variable]
+				oldValue, hasOldValue = currentState[v]
+			}
+
 			s, negated := l.IsNegated(v)
-			newValue := l.Results[event.Variable]
-			oldValue, hasOldValue := currentState[v]
 
 			// When a state becomes true, emit implicit false transitions for
 			// other states in the same component that were previously true.
@@ -1062,6 +1189,35 @@ func (l *Logger) renderSteps(filter map[string]bool) string {
 					write(fmt.Sprintf("%sSet variable %s to value %s\n", indent(), displayV, newValue))
 				} else if hasOldValue && oldValue != newValue {
 					write(fmt.Sprintf("%s%s: %s → %s\n", indent(), displayV, oldValue, newValue))
+				}
+			}
+
+			// When a state leaves (true → false), show sibling states in the same
+			// component that became active in this round. This tells the user WHERE
+			// the state machine transitioned to, not just that it left.
+			// Use roundValue for the pre-round check to avoid currentState corruption
+			// from filter-skip events that may have set intermediate SSA values.
+			// Emitted regardless of filter — destination is structurally essential.
+			if hasOldValue && oldValue == "true" && newValue == "false" {
+				prefix := componentPrefix(v)
+				if prefix != "" {
+					for sibling, phis := range l.RoundPhis {
+						if sibling == v || !strings.HasPrefix(sibling, prefix+"_") || len(phis) == 0 {
+							continue
+						}
+						sibNew, ok := l.roundValue(sibling, currentRound)
+						if !ok || sibNew != "true" {
+							continue
+						}
+						// Use roundValue for pre-round state to avoid filter-skip corruption.
+						prevSibVal, _ := l.roundValue(sibling, currentRound-1)
+						if prevSibVal == "true" {
+							continue // was already active before this round
+						}
+						write(fmt.Sprintf("%sSet variable %s to value true\n", indent(), l.stripSysPrefix(sibling)))
+						currentState[sibling] = "true"
+						writtenInRound[sibling] = true
+					}
 				}
 			}
 

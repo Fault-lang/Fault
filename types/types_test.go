@@ -888,6 +888,9 @@ func TestComponents(t *testing.T) {
 		alarm: sfunc{
 			advance(this.close);
 		},
+		close: sfunc{
+			stay();
+		},
 	};
 	`
 	_, err := prepTest(test, false)

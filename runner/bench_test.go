@@ -135,6 +135,105 @@ run init { loop = new f; } {
 };
 `
 
+// largeParallel: four flows running concurrently (4! = 24 permutations/step),
+// three-variable stock, eight run steps. Stresses parallelPermutations and unroll.
+const largeParallelSpec = `spec largeparallel;
+def reservoir = stock{
+	volume: 100,
+	pressure: 50,
+	temp: 20,
+};
+def feeder = flow{
+	tank: new reservoir,
+	fill: func{
+		tank.volume <- tank.volume + 5;
+		tank.pressure <- tank.pressure + 1;
+	},
+};
+def drainer = flow{
+	tank: new reservoir,
+	drain: func{
+		tank.volume <- tank.volume - 3;
+		tank.pressure <- tank.pressure - 1;
+	},
+};
+def heater = flow{
+	tank: new reservoir,
+	heat: func{
+		tank.temp <- tank.temp + 2;
+		tank.pressure <- tank.pressure + 2;
+	},
+};
+def cooler = flow{
+	tank: new reservoir,
+	cool: func{
+		tank.temp <- tank.temp - 1;
+		tank.pressure <- tank.pressure - 1;
+	},
+};
+run init {
+	f = new feeder;
+	d = new drainer;
+	h = new heater;
+	c = new cooler;
+} {
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+	f.fill | d.drain | h.heat | c.cool;
+};
+assert reservoir.volume > 0;
+`
+
+// largeBranching: five-variable stock, two levels of nested conditionals per
+// flow func, ten run steps. Stresses SSA cloning and phi-node generation.
+const largeBranchingSpec = `spec largebranching;
+def plant = stock{
+	level: 50,
+	rate: 5,
+	limit: 80,
+	threshold: 20,
+	count: 0,
+};
+def controller = flow{
+	s: new plant,
+	tick: func{
+		if s.level > s.threshold {
+			if s.rate > 2 {
+				s.level <- s.level - s.rate;
+				s.count <- s.count + 1;
+			}
+			if s.level > s.limit {
+				s.rate <- s.rate + 1;
+			}
+		}
+		if s.level < s.threshold {
+			if s.count > 3 {
+				s.level <- s.level + 10;
+				s.rate <- s.rate - 1;
+			}
+		}
+	},
+};
+run init { ctrl = new controller; } {
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+	ctrl.tick;
+};
+assert plant.level >= 0;
+`
+
 // ----------------------------------------------------------------------------
 // Per-stage benchmarks: measure each pipeline stage in isolation.
 // Each benchmark stops at the named checkpoint so cost is cumulative up to
@@ -220,6 +319,48 @@ func BenchmarkStage_IR_Unknowns(b *testing.B) {
 
 func BenchmarkStage_SMT_Unknowns(b *testing.B) {
 	path := writeTempSpecB(b, unknownsSpec)
+	for b.Loop() {
+		runTo(b, path, "smt")
+	}
+}
+
+func BenchmarkStage_AST_LargeParallel(b *testing.B) {
+	path := writeTempSpecB(b, largeParallelSpec)
+	for b.Loop() {
+		runTo(b, path, "ast")
+	}
+}
+
+func BenchmarkStage_IR_LargeParallel(b *testing.B) {
+	path := writeTempSpecB(b, largeParallelSpec)
+	for b.Loop() {
+		runTo(b, path, "ir")
+	}
+}
+
+func BenchmarkStage_SMT_LargeParallel(b *testing.B) {
+	path := writeTempSpecB(b, largeParallelSpec)
+	for b.Loop() {
+		runTo(b, path, "smt")
+	}
+}
+
+func BenchmarkStage_AST_LargeBranching(b *testing.B) {
+	path := writeTempSpecB(b, largeBranchingSpec)
+	for b.Loop() {
+		runTo(b, path, "ast")
+	}
+}
+
+func BenchmarkStage_IR_LargeBranching(b *testing.B) {
+	path := writeTempSpecB(b, largeBranchingSpec)
+	for b.Loop() {
+		runTo(b, path, "ir")
+	}
+}
+
+func BenchmarkStage_SMT_LargeBranching(b *testing.B) {
+	path := writeTempSpecB(b, largeBranchingSpec)
 	for b.Loop() {
 		runTo(b, path, "smt")
 	}
